@@ -1,0 +1,261 @@
+{
+  "name": "Client Approval Tracking by Item",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  },
+  "nodes": [
+    {
+      "id": "4c79fc4c-f9fd-4b6b-a1b5-000000000001",
+      "name": "Start Approval Review",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "4c79fc4c-f9fd-4b6b-a1b5-000000000002",
+      "name": "Classify Reply by Item",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = {\n  projectId: '',\n  messageId: '', \n  sourceUrl: '', \n  reply: '',\n  items: [\n    {id:'design',label:'Design',aliases:['Design']},\n    {id:'copy',label:'Copy',aliases:['Copy']},\n    {id:'date',label:'Publishing date',aliases:['Publishing date']},\n  ],\n  persist: false, \n  spreadsheetId: '',\n  sheetName: 'Client Approvals',\n};\nconst fail=m=>{throw Error('Approval settings: '+m);};\nconst tidy=s=>typeof s==='string'?s.trim():'';\nconst norm=s=>tidy(s).normalize('NFKC').replace(/\\s+/g,' ').toLowerCase();\nconst projectId=tidy(c.projectId), messageId=tidy(c.messageId), sourceUrl=tidy(c.sourceUrl), reply=tidy(c.reply);\nif(!projectId||projectId.length>120||!messageId||messageId.length>250||!/^https:\\/\\/[^\\s/?#]+[^\\s]*$/i.test(sourceUrl)||sourceUrl.length>1500||!reply||reply.length>4000) fail('Enter a project ID, message ID, HTTPS source URL and a reply of 1 to 4000 characters.');\nif(!Array.isArray(c.items)||!c.items.length||c.items.length>20||c.items.some(x=>!x||!tidy(x.id)||!tidy(x.label)||tidy(x.label).length>120||!Array.isArray(x.aliases)||!x.aliases.length||x.aliases.some(a=>!norm(a)||norm(a).length>100||/[:,;?!\\n.]/.test(a)))) fail('Configure 1 to 20 items with valid names and aliases.');\nconst itemIds=c.items.map(x=>norm(x.id));\nconst aliases=c.items.flatMap((x,index)=>[...new Set(x.aliases.map(norm))].map(alias=>({alias,index}))).sort((a,b)=>b.alias.length-a.alias.length);\nif(new Set(itemIds).size!==itemIds.length||new Set(aliases.map(x=>x.alias)).size!==aliases.length) fail('Use unique item IDs and aliases.');\nif(typeof c.persist!=='boolean'||(c.persist&&(!/^[A-Za-z0-9_-]{15,}$/.test(c.spreadsheetId)||!tidy(c.sheetName)))) fail('Set a valid spreadsheet ID and tab name before enabling saving.');\nconst phrases={\n approved:['approved','i approve','approved as is','looks good','accepted'],\n changes_requested:['needs changes','changes requested','please revise','needs revision'],\n pending:['pending','undecided','under review','still reviewing'],\n rejected:['rejected','not approved','i do not approve','not accepted']\n};\nconst dictionary=new Map(Object.entries(phrases).flatMap(([state,arr])=>arr.map(s=>[norm(s),state])));\nconst matches=c.items.map(()=>[]);\nconst unclassified=[];\nconst quoted=reply.split(/\\r?\\n/).some(line=>/^\\s*>|^\\s*On .+ wrote:\\s*$/i.test(line));\nconst segments=quoted?[]:reply.match(/[^,;\\r\\n.!?]+[.!?]*/g)??[];\nfor(const raw of segments.map(tidy).filter(Boolean)){\n let clause=norm(raw);\n const findAlias=text=>aliases.find(({alias})=>text===alias||text.startsWith(alias+' ')||text.startsWith(alias+':'));\n let label=findAlias(clause);\n if(!label&&clause.startsWith('and ')){\n   clause=clause.slice(4).trimStart();\n   label=findAlias(clause);\n }\n if(!label){unclassified.push(raw);continue;}\n const decision=clause.slice(label.alias.length).replace(/^\\s*[:–—-]?\\s*/,'').replace(/[.!]+$/,'').trim();\n matches[label.index].push({state:dictionary.get(decision)??'needs_review',evidence:raw});\n}\nconst labels={approved:'Approved',changes_requested:'Changes requested',pending:'Pending',rejected:'Rejected',needs_review:'Needs review'};\nconst decisions=c.items.map((entry,i)=>{\n const found=matches[i];\n const states=[...new Set(found.map(x=>x.state))];\n let state = quoted?'needs_review':states.length===0?'pending':states.length===1?states[0]:'needs_review';\n if(unclassified.length && state!=='pending') state='needs_review';\n return {itemId:tidy(entry.id),item:tidy(entry.label),state,status:labels[state],evidence:found.map(x=>x.evidence),reason:quoted?'Remove quoted text and retry.':states.length>1?'Conflicting decisions for this item.':unclassified.length&&found.length?'Unclassified text may affect the decision.':state==='needs_review'?'The wording is ambiguous or conditional.':!found.length?'No explicit decision for this item.':null};\n});\nconst needsReview=quoted||unclassified.length>0||decisions.some(x=>x.state==='needs_review');\nconst auditKey=JSON.stringify([projectId,messageId]);\nreturn [{json:{projectId,messageId,sourceUrl,auditKey,decisions,unclassified,needsReview,persist:c.persist,spreadsheetId:c.spreadsheetId,sheetName:c.sheetName,summary:needsReview?'Review the original reply before accepting any decision.':'Reply classified by item.',record:{'Message Key':auditKey,'Project':projectId,'Message ID':messageId,'Source URL':sourceUrl,'Decisions':JSON.stringify(decisions),'Unclassified Text':JSON.stringify(unclassified),'Status':needsReview?'Needs review':'Classified'}}}];"
+      }
+    },
+    {
+      "id": "4c79fc4c-f9fd-4b6b-a1b5-000000000003",
+      "name": "Save Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a6a2ec30-a8b7-4010-9019-5dc8236e70a1",
+              "leftValue": "={{ $json.persist }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4c79fc4c-f9fd-4b6b-a1b5-000000000004",
+      "name": "Save Approval Record",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        750,
+        -100
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.spreadsheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.sheetName }}"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "Message Key"
+          ],
+          "value": {
+            "Message Key": "={{ $json.record[\"Message Key\"] }}",
+            "Project": "={{ $json.record[\"Project\"] }}",
+            "Message ID": "={{ $json.record[\"Message ID\"] }}",
+            "Source URL": "={{ $json.record[\"Source URL\"] }}",
+            "Decisions": "={{ $json.record[\"Decisions\"] }}",
+            "Unclassified Text": "={{ $json.record[\"Unclassified Text\"] }}",
+            "Status": "={{ $json.record[\"Status\"] }}"
+          },
+          "schema": [
+            {
+              "id": "Message Key",
+              "displayName": "Message Key",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Project",
+              "displayName": "Project",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Message ID",
+              "displayName": "Message ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Source URL",
+              "displayName": "Source URL",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Decisions",
+              "displayName": "Decisions",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Unclassified Text",
+              "displayName": "Unclassified Text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "4c79fc4c-f9fd-4b6b-a1b5-000000000005",
+      "name": "Approval Review Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const analysis=$('Classify Reply by Item').first().json;\nconst reply=$input.first().json;\nconst saved=analysis.persist&&!reply.error&&reply['Message Key']===analysis.auditKey;\nconst {persist,spreadsheetId,sheetName,record,...result}=analysis;\nconst saveStatus=!persist?'preview':saved?'saved':'save_unconfirmed';\nreturn [{json:{...result,saveStatus,saveMessage:!persist?'Preview only. Enable saving after reviewing the result.':saved?'Message record saved.':'Save unconfirmed. Check the message key in the sheet before retrying.'}}];"
+      }
+    },
+    {
+      "id": "4c79fc4c-f9fd-4b6b-a1b5-000000000006",
+      "name": "Setup Guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -430
+      ],
+      "parameters": {
+        "width": 1080,
+        "height": 375,
+        "content": "## Client Approval Tracking by Item\n1. In Classify Reply by Item, set projectId, messageId, sourceUrl and reply. Use the latest reply only. Customize the item aliases.\n2. Run with persist set to false. Try Design: approved, copy: needs changes. The publishing date remains pending. Review every result.\n3. For optional storage, create the Client Approvals tab using the README headers, connect Google Sheets and set spreadsheetId. Enable persist only after review.\n4. Save one message at a time. Check the message key before retrying an unconfirmed write."
+      }
+    }
+  ],
+  "connections": {
+    "Start Approval Review": {
+      "main": [
+        [
+          {
+            "node": "Classify Reply by Item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Reply by Item": {
+      "main": [
+        [
+          {
+            "node": "Save Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Save Approval Record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Approval Review Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Approval Record": {
+      "main": [
+        [
+          {
+            "node": "Approval Review Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
